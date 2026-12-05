@@ -30,8 +30,8 @@ jobs:
 
       - name: Install Dependencies & Run Pytest
         run: |
-          pip install -r requirements.txt
-          pytest -v
+           pip install -r requirements.txt
+           PYTHONPATH=. pytest -v
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
@@ -83,7 +83,6 @@ jobs:
             set -e
             VERSION="${GITHUB_REF#refs/tags/}"
             VERSION="${VERSION#v}"
-            IMAGE="ghcr.io/${{ github.repository }}:v${VERSION}"
             
             REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
             IMAGE="ghcr.io/${REPO_LOWER}:v${VERSION}"
