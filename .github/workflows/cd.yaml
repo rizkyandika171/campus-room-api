@@ -72,70 +72,73 @@ jobs:
             sleep 3
 
       - name: Execute Zero-Downtime Blue/Green Swap & Auto-Rollback
-        uses: appleboy/ssh-action@v1.0.3
-        with:
-          host: 127.0.0.1
-          username: ${{ secrets.VM_USER }}
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
-          port: 2222
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          VM_USER: ${{ secrets.VM_USER }}
+        run: |
+          mkdir -p ~/.ssh
+          printf "%s\n" "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
 
-          script: |
-            set -e
-            VERSION="${GITHUB_REF#refs/tags/}"
-            VERSION="${VERSION#v}"
-            
-            REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-            IMAGE="ghcr.io/${REPO_LOWER}:v${VERSION}"
+          ssh -i ~/.ssh/deploy_key \
+              -o StrictHostKeyChecking=no \
+              -o UserKnownHostsFile=/dev/null \
+              -o ConnectTimeout=20 \
+              -p 2222 "${VM_USER}@127.0.0.1" bash -s << 'EOF'
+          set -e
+          VERSION="${{ github.ref_name }}"
+          VERSION="${VERSION#v}"
+          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          IMAGE="ghcr.io/${REPO_LOWER}:v${VERSION}"
 
-            echo "=== [1/5] Pulling Image $IMAGE ==="
-            docker pull "$IMAGE"
+          echo "=== [1/5] Pulling Image $IMAGE ==="
+          docker pull "$IMAGE"
 
-            if docker ps --format '{{.Names}}' | grep -q "^app-blue$"; then
-              ACTIVE_COLOR="blue"
-              NEXT_COLOR="green"
-              NEXT_PORT=8082
-              OLD_PORT=8081
-            else
-              ACTIVE_COLOR="green"
-              NEXT_COLOR="blue"
-              NEXT_PORT=8081
-              OLD_PORT=8082
+          if docker ps --format '{{.Names}}' | grep -q "^app-blue$"; then
+            ACTIVE_COLOR="blue"
+            NEXT_COLOR="green"
+            NEXT_PORT=8082
+          else
+            ACTIVE_COLOR="green"
+            NEXT_COLOR="blue"
+            NEXT_PORT=8081
+          fi
+
+          echo "=== [2/5] Deploying $NEXT_COLOR on Port $NEXT_PORT ==="
+          docker rm -f "app-${NEXT_COLOR}" 2>/dev/null || true
+          docker run -d \
+            --name "app-${NEXT_COLOR}" \
+            --restart unless-stopped \
+            -p "127.0.0.1:${NEXT_PORT}:8080" \
+            -e APP_VERSION="${VERSION}" \
+            -e DEPLOYED_BY="I Putu Rizky Andika" \
+            "$IMAGE"
+
+          echo "=== [3/5] Running Health Check on Port $NEXT_PORT (/healthz) ==="
+          HEALTHY=false
+          for i in $(seq 1 15); do
+            if curl -fsS "http://127.0.0.1:${NEXT_PORT}/healthz" > /dev/null; then
+              HEALTHY=true
+              break
             fi
+            echo "Attempt $i/15 failed, waiting 2s..."
+            sleep 2
+          done
 
-            echo "=== [2/5] Deploying $NEXT_COLOR on Port $NEXT_PORT ==="
+          if [ "$HEALTHY" = false ]; then
+            echo "CRITICAL: Health check failed! Triggering Auto-Rollback..."
+            docker logs "app-${NEXT_COLOR}" --tail 30 || true
             docker rm -f "app-${NEXT_COLOR}" 2>/dev/null || true
-            docker run -d \
-              --name "app-${NEXT_COLOR}" \
-              --restart unless-stopped \
-              -p "127.0.0.1:${NEXT_PORT}:8080" \
-              -e APP_VERSION="${VERSION}" \
-              "$IMAGE"
+            exit 1
+          fi
 
-            echo "=== [3/5] Running Health Check on Port $NEXT_PORT ==="
-            HEALTHY=false
-            for i in $(seq 1 15); do
-              if curl -fsS "http://127.0.0.1:${NEXT_PORT}/healthz" > /dev/null; then
-                HEALTHY=true
-                break
-              fi
-              echo "Attempt $i/15 failed, waiting 2s..."
-              sleep 2
-            done
+          echo "=== [4/5] Swapping Nginx Upstream to $NEXT_COLOR ($NEXT_PORT) ==="
+          printf "upstream campus_api_backend {\n    server 127.0.0.1:${NEXT_PORT};\n}\n" | sudo tee /etc/nginx/conf.d/upstream.conf > /dev/null
+          sudo /usr/sbin/nginx -t && sudo /usr/sbin/nginx -s reload
 
-            if [ "$HEALTHY" = false ]; then
-              echo "CRITICAL: Health check failed! Triggering Auto-Rollback..."
-              docker logs "app-${NEXT_COLOR}" --tail 30 || true
-              docker rm -f "app-${NEXT_COLOR}" 2>/dev/null || true
-              exit 1
-            fi
-
-            echo "=== [4/5] Swapping Nginx Upstream to $NEXT_COLOR ($NEXT_PORT) ==="
-            # PENYESUAIAN 2: Menulis blok upstream utuh agar Nginx tidak gagal reload
-            printf "upstream campus_api_backend {\n    server 127.0.0.1:${NEXT_PORT};\n}\n" | sudo tee /etc/nginx/conf.d/upstream.conf > /dev/null
-            sudo /usr/sbin/nginx -t && sudo /usr/sbin/nginx -s reload
-
-            echo "=== [5/5] Draining & Removing Old Container ($ACTIVE_COLOR) ==="
-            sleep 3
-            docker rm -f "app-${ACTIVE_COLOR}" 2>/dev/null || true
-            docker image prune -f
-            echo "SUCCESS: Deployed v${VERSION} on ${NEXT_COLOR}!"
+          echo "=== [5/5] Draining & Removing Old Container ($ACTIVE_COLOR) ==="
+          sleep 3
+          docker rm -f "app-${ACTIVE_COLOR}" 2>/dev/null || true
+          docker image prune -f
+          echo "SUCCESS: Deployed v${VERSION} on ${NEXT_COLOR}!"
+          EOF
