@@ -25,13 +25,12 @@ class BookingRequest(BaseModel):
     purpose: str
 
 @app.get("/")
-def root():
+def read_root():
     return {
-        "service": "Campus Room Booking & Availability API",
+        "message": "Campus Room Booking API",
         "version": APP_VERSION,
         "deployed_by": DEPLOYED_BY,
-        "docs_url": "/docs",
-        "health_url": "/healthz"
+        "release_note": "Blue/Green Swap to Green Slot v1.1.0"
     }
 
 @app.get("/healthz")
