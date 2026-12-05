@@ -112,6 +112,7 @@ jobs:
             -p "127.0.0.1:${NEXT_PORT}:8080" \
             -e APP_VERSION="${VERSION}" \
             -e DEPLOYED_BY="I Putu Rizky Andika" \
+            -e SIMULATE_BROKEN_RELEASE="true" \
             "$IMAGE"
 
           echo "=== [3/5] Running Health Check on Port $NEXT_PORT (/healthz) ==="
